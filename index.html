@@ -9,17 +9,32 @@
   <meta name="format-detection" content="telephone=no">
   <title>Spotify Display</title>
   <link rel="apple-touch-icon" href="icon.png">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
-<body class="theme-ambient">
-  <!-- Dynamic blurred album art backdrop (2 layers for smooth crossfade) -->
-  <div id="bg-layer-a" class="bg-layer"></div>
-  <div id="bg-layer-b" class="bg-layer"></div>
-  <div class="bg-scrim"></div>
+<body class="theme-ambient is-paused">
+  <!-- Animated living mesh backdrop (2 crossfade sets x 2 drifting layers, GPU accelerated) -->
+  <div class="bg-stage">
+    <div id="bg-set-a" class="bg-set">
+      <div class="bg-orb bg-orb-1"></div>
+      <div class="bg-orb bg-orb-2"></div>
+    </div>
+    <div id="bg-set-b" class="bg-set">
+      <div class="bg-orb bg-orb-1"></div>
+      <div class="bg-orb bg-orb-2"></div>
+    </div>
+  </div>
+  <div class="bg-vignette"></div>
 
-  <!-- Top subtle toolbar -->
+  <!-- Top ultra-subtle toolbar (fades out automatically) -->
   <div id="toolbar" class="toolbar">
-    <div id="conn-dot" class="conn-dot" title="Connexion au Mac"></div>
+    <div class="status-pill">
+      <div id="conn-dot" class="conn-dot" title="Connexion au Mac"></div>
+      <div id="eq-bars" class="eq-bars">
+        <span class="eq-bar eq-bar-1"></span>
+        <span class="eq-bar eq-bar-2"></span>
+        <span class="eq-bar eq-bar-3"></span>
+      </div>
+    </div>
     <div class="toolbar-actions">
       <button id="btn-offset-minus" class="tool-btn" type="button" title="Avancer les paroles de 0.5s">-0.5s</button>
       <span id="offset-label" class="offset-label">0.0s</span>
@@ -50,9 +65,10 @@
 
   <!-- Active Player View -->
   <div id="player-view" class="player-view hidden">
-    <!-- Left Column: Big Artwork + Track Info + Progress + Controls -->
+    <!-- Left Column: Big Artwork + Ambient Glow + Track Info + Progress + Controls -->
     <div class="left-col">
       <div class="artwork-wrap" id="artwork-wrap">
+        <div id="artwork-glow" class="artwork-glow"></div>
         <div class="artwork-box">
           <img id="artwork-img" class="artwork-img" src="" alt="">
         </div>
@@ -81,10 +97,10 @@
           </svg>
         </button>
         <button id="btn-playpause" class="ctrl-btn ctrl-play" type="button" aria-label="Lecture / Pause">
-          <svg id="icon-play" viewBox="0 0 24 24" width="34" height="34" fill="currentColor">
+          <svg id="icon-play" viewBox="0 0 24 24" width="32" height="32" fill="currentColor">
             <path d="M8 5v14l11-7z"/>
           </svg>
-          <svg id="icon-pause" style="display:none" viewBox="0 0 24 24" width="34" height="34" fill="currentColor">
+          <svg id="icon-pause" style="display:none" viewBox="0 0 24 24" width="32" height="32" fill="currentColor">
             <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
           </svg>
         </button>
@@ -104,6 +120,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

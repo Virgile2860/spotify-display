@@ -6,8 +6,11 @@
   "use strict";
 
   // DOM refs
-  var bgLayerA = document.getElementById("bg-layer-a");
-  var bgLayerB = document.getElementById("bg-layer-b");
+  var bgSetA = document.getElementById("bg-set-a");
+  var bgSetB = document.getElementById("bg-set-b");
+  var bgOrbsA = bgSetA.getElementsByClassName("bg-orb");
+  var bgOrbsB = bgSetB.getElementsByClassName("bg-orb");
+  var artworkGlow = document.getElementById("artwork-glow");
   var connDot = document.getElementById("conn-dot");
   var toolbar = document.getElementById("toolbar");
   var btnOffsetMinus = document.getElementById("btn-offset-minus");
@@ -160,22 +163,37 @@
     state.scrollAnimId = requestAnimationFrame(step);
   }
 
-  // ---- Artwork Crossfade ----
+  function updateBodyClasses() {
+    var themeCls = state.oledMode ? "theme-oled" : "theme-ambient";
+    var playCls = state.status === "playing" ? "is-playing" : "is-paused";
+    document.body.className = themeCls + " " + playCls;
+  }
+
+  // ---- Artwork Crossfade (living dual-orb backdrop + artwork glow) ----
   function setArtwork(rawUrl) {
     if (!rawUrl || rawUrl === state.currentArtworkUrl) return;
     state.currentArtworkUrl = rawUrl;
     var imgUrl = useRelay ? rawUrl : ("/api/artwork?url=" + encodeURIComponent(rawUrl));
+    artworkImg.style.opacity = "0.25";
     artworkImg.src = imgUrl;
+    artworkGlow.style.backgroundImage = 'url("' + imgUrl + '")';
 
-    var nextLayer = state.activeBgLayer === "a" ? bgLayerB : bgLayerA;
-    var prevLayer = state.activeBgLayer === "a" ? bgLayerA : bgLayerB;
+    var nextSet = state.activeBgLayer === "a" ? bgSetB : bgSetA;
+    var prevSet = state.activeBgLayer === "a" ? bgSetA : bgSetB;
+    var nextOrbs = state.activeBgLayer === "a" ? bgOrbsB : bgOrbsA;
 
     var preloader = new Image();
     preloader.onload = function () {
-      nextLayer.style.backgroundImage = 'url("' + imgUrl + '")';
-      nextLayer.className = "bg-layer visible";
-      prevLayer.className = "bg-layer";
+      artworkImg.style.opacity = "1";
+      for (var i = 0; i < nextOrbs.length; i++) {
+        nextOrbs[i].style.backgroundImage = 'url("' + imgUrl + '")';
+      }
+      nextSet.className = "bg-set visible";
+      prevSet.className = "bg-set";
       state.activeBgLayer = state.activeBgLayer === "a" ? "b" : "a";
+    };
+    preloader.onerror = function () {
+      artworkImg.style.opacity = "1";
     };
     preloader.src = imgUrl;
   }
@@ -406,9 +424,14 @@
       var node = state.lyricNodes[j];
       var isEmpty = !lines[j].text || lines[j].text.replace(/\s+/g, "") === "";
       var base = isEmpty ? "lyric-line empty-beat" : "lyric-line";
-      if (j === idx) node.className = base + " active";
-      else if (j < idx) node.className = base + " past";
-      else node.className = base;
+      var dist = Math.abs(j - idx);
+      if (j === idx) {
+        node.className = base + " active";
+      } else if (j < idx) {
+        node.className = dist === 1 ? (base + " past near") : (base + " past");
+      } else {
+        node.className = dist === 1 ? (base + " near") : base;
+      }
     }
 
     if (idx >= 0 && state.lyricNodes[idx] && Date.now() > state.userScrollingUntil) {
@@ -431,10 +454,11 @@
     if (!data.track || (state.status !== "playing" && state.status !== "paused")) {
       playerView.className = "player-view hidden";
       idleView.className = "idle-view";
-      bgLayerA.className = "bg-layer";
-      bgLayerB.className = "bg-layer";
+      bgSetA.className = "bg-set";
+      bgSetB.className = "bg-set";
       state.track = null;
       state.currentTrackId = null;
+      updateBodyClasses();
 
       if (data.error) {
         idleStatus.textContent = data.error;
@@ -461,6 +485,7 @@
     state.syncedAtMs = Date.now();
 
     // Play/Pause visual state (use style.display on <svg> for Safari strict mode)
+    updateBodyClasses();
     if (state.status === "playing") {
       artworkWrap.className = "artwork-wrap";
       iconPlay.style.display = "none";
@@ -557,7 +582,7 @@
 
   btnTheme.onclick = function () {
     state.oledMode = !state.oledMode;
-    document.body.className = state.oledMode ? "theme-oled" : "theme-ambient";
+    updateBodyClasses();
     btnTheme.className = state.oledMode ? "tool-btn active" : "tool-btn";
     wakeToolbar();
   };
