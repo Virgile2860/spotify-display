@@ -31,7 +31,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "relay_config.json")
 GITHUB_PAGES_URL = "https://virgile2860.github.io/spotify-display/"
 
-POLL_INTERVAL = 0.4
+POLL_INTERVAL = 1.0
+CLIENT_IDLE_SLEEP_SEC = 65.0
 MQTT_HOST = "broker.emqx.io"
 MQTT_PORT = 8883
 
@@ -343,6 +344,7 @@ class SpotifyStateManager:
         self.artwork_cache = {}
         self.version = 0
         self.condition = threading.Condition()
+        self.last_client_seen = time.time()
         self.mqtt = MiniMqttClient(
             host=MQTT_HOST,
             port=MQTT_PORT,
@@ -527,7 +529,11 @@ class SpotifyStateManager:
                 snap["lyrics"] = self.state["lyrics"]
             return snap
 
+    def touch_client(self):
+        self.last_client_seen = time.time()
+
     def control(self, action, value=None):
+        self.touch_client()
         script = None
         if action == "playpause":
             script = 'tell application "Spotify" to playpause'
@@ -542,7 +548,12 @@ class SpotifyStateManager:
             vol = max(0, min(100, int(value)))
             script = 'tell application "Spotify" to set sound volume to %d' % vol
         elif action == "ping":
-            self._push_to_relay_async()
+            def _wake_and_push():
+                self.poll_once()
+                self._push_to_relay_async()
+            threading.Thread(target=_wake_and_push, daemon=True).start()
+            return True
+        elif action == "heartbeat":
             return True
 
         if script:
@@ -578,7 +589,8 @@ class SpotifyStateManager:
 
     def run_loop(self):
         while True:
-            self.poll_once()
+            if (time.time() - self.last_client_seen) < CLIENT_IDLE_SLEEP_SEC:
+                self.poll_once()
             time.sleep(POLL_INTERVAL)
 
 
@@ -625,6 +637,7 @@ class DisplayHTTPHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/state":
+            manager.touch_client()
             qs = urllib.parse.parse_qs(parsed.query)
             client_lyrics_id = qs.get("lyricsTrackId", [None])[0]
             snap = manager.get_snapshot(include_lyrics=True)
@@ -653,6 +666,7 @@ class DisplayHTTPHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/events":
+            manager.touch_client()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")

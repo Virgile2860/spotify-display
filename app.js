@@ -685,6 +685,7 @@
   var mqttWs = null;
   var mqttPingTimer = null;
   var mqttReconnectTimer = null;
+  var relayHeartbeatTimer = null;
 
   function utf8Encode(str) {
     var bin = unescape(encodeURIComponent(str));
@@ -823,6 +824,13 @@
             mqttWs.send(new Uint8Array([0xc0, 0x00]));
           }
         }, 25000);
+
+        if (relayHeartbeatTimer) clearInterval(relayHeartbeatTimer);
+        relayHeartbeatTimer = setInterval(function () {
+          if (!document.hidden && mqttWs && mqttWs.readyState === 1) {
+            mqttPublish("spdisp/" + relayChannel + "/cmd", JSON.stringify({ action: "heartbeat" }));
+          }
+        }, 25000);
       };
 
       mqttWs.onmessage = function (ev) {
@@ -840,6 +848,10 @@
         if (mqttPingTimer) {
           clearInterval(mqttPingTimer);
           mqttPingTimer = null;
+        }
+        if (relayHeartbeatTimer) {
+          clearInterval(relayHeartbeatTimer);
+          relayHeartbeatTimer = null;
         }
         mqttReconnectTimer = setTimeout(connectRelay, 3000);
       };
