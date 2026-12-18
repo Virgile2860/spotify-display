@@ -12,10 +12,13 @@ Zero external dependencies (Python 3 stdlib only).
 import http.server
 import json
 import os
+import queue
 import re
 import secrets
+import select
 import socket
 import ssl
+import struct
 import subprocess
 import threading
 import time
@@ -29,7 +32,8 @@ CONFIG_PATH = os.path.join(BASE_DIR, "relay_config.json")
 GITHUB_PAGES_URL = "https://virgile2860.github.io/spotify-display/"
 
 POLL_INTERVAL = 0.4
-RELAY_HEARTBEAT_SEC = 12.0
+MQTT_HOST = "broker.emqx.io"
+MQTT_PORT = 8883
 
 APPLESCRIPT_STATUS = '''
 if application "Spotify" is running then
@@ -197,6 +201,131 @@ def fetch_lyrics_from_lrclib(name, artist, album, duration_sec):
     return {"type": "none", "lines": [], "plain": ""}
 
 
+def _mqtt_encode_len(n):
+    out = bytearray()
+    while True:
+        b = n % 128
+        n //= 128
+        if n > 0:
+            b |= 0x80
+        out.append(b)
+        if n == 0:
+            break
+    return bytes(out)
+
+
+def _mqtt_encode_str(s):
+    b = s.encode("utf-8")
+    return struct.pack("!H", len(b)) + b
+
+
+class MiniMqttClient:
+    """Tiny zero-dependency thread-safe MQTT 3.1.1 over TLS client."""
+
+    def __init__(self, host, port, client_id, sub_topic, on_message):
+        self.host = host
+        self.port = port
+        self.client_id = client_id
+        self.sub_topic = sub_topic
+        self.on_message = on_message
+        self.outbox = queue.Queue()
+        self.last_pub = None
+
+    def publish(self, topic, payload_bytes, retain=False):
+        flags = 0x31 if retain else 0x30
+        body = _mqtt_encode_str(topic) + payload_bytes
+        pkt = bytes([flags]) + _mqtt_encode_len(len(body)) + body
+        self.last_pub = pkt
+        self.outbox.put(pkt)
+
+    def _read_exact(self, sock, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("EOF")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _read_var_len(self, sock):
+        mult = 1
+        val = 0
+        while True:
+            b = self._read_exact(sock, 1)[0]
+            val += (b & 0x7F) * mult
+            if (b & 0x80) == 0:
+                return val
+            mult *= 128
+
+    def _connect_and_loop(self):
+        raw = socket.create_connection((self.host, self.port), timeout=10)
+        sock = SSL_CONTEXT.wrap_socket(raw, server_hostname=self.host)
+        try:
+            sock.settimeout(10.0)
+            var_hdr = b"\x00\x04MQTT\x04\x02\x00\x2d"
+            body = var_hdr + _mqtt_encode_str(self.client_id)
+            sock.sendall(b"\x10" + _mqtt_encode_len(len(body)) + body)
+
+            hdr = self._read_exact(sock, 1)
+            rlen = self._read_var_len(sock)
+            connack = self._read_exact(sock, rlen)
+            if (hdr[0] >> 4) != 2 or len(connack) < 2 or connack[1] != 0:
+                raise ConnectionError("MQTT CONNACK failed")
+
+            sub_body = struct.pack("!H", 1) + _mqtt_encode_str(self.sub_topic) + b"\x00"
+            sock.sendall(b"\x82" + _mqtt_encode_len(len(sub_body)) + sub_body)
+
+            if self.last_pub:
+                sock.sendall(self.last_pub)
+
+            last_ping = time.time()
+            while True:
+                # Drain outbox first (same thread as SSL socket)
+                while True:
+                    try:
+                        pkt = self.outbox.get_nowait()
+                        sock.sendall(pkt)
+                    except queue.Empty:
+                        break
+
+                if time.time() - last_ping >= 25.0:
+                    sock.sendall(b"\xc0\x00")
+                    last_ping = time.time()
+
+                r, _, _ = select.select([sock], [], [], 0.2)
+                if r:
+                    first = sock.recv(1)
+                    if not first:
+                        break
+                    pkt_type = first[0] >> 4
+                    rem_len = self._read_var_len(sock)
+                    data = self._read_exact(sock, rem_len) if rem_len > 0 else b""
+                    if pkt_type == 3:
+                        tlen = struct.unpack("!H", data[:2])[0]
+                        topic = data[2 : 2 + tlen].decode("utf-8", errors="ignore")
+                        idx = 2 + tlen
+                        qos = (first[0] >> 1) & 0x03
+                        if qos > 0:
+                            idx += 2
+                        msg = data[idx:]
+                        threading.Thread(
+                            target=self.on_message, args=(topic, msg), daemon=True
+                        ).start()
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def run_forever(self):
+        while True:
+            try:
+                self._connect_and_loop()
+            except Exception:
+                pass
+            time.sleep(3.0)
+
+
 class SpotifyStateManager:
     def __init__(self):
         self.lock = threading.Lock()
@@ -214,8 +343,22 @@ class SpotifyStateManager:
         self.artwork_cache = {}
         self.version = 0
         self.condition = threading.Condition()
-        self.last_relay_push = 0.0
-        self.relay_lock = threading.Lock()
+        self.mqtt = MiniMqttClient(
+            host=MQTT_HOST,
+            port=MQTT_PORT,
+            client_id="spdisp-mac-" + RELAY_CHANNEL,
+            sub_topic="spdisp/%s/cmd" % RELAY_CHANNEL,
+            on_message=self._on_mqtt_cmd,
+        )
+
+    def _on_mqtt_cmd(self, topic, payload_bytes):
+        try:
+            cmd = json.loads(payload_bytes.decode("utf-8"))
+            action = cmd.get("action")
+            if action:
+                self.control(action, cmd.get("value"))
+        except Exception:
+            pass
 
     def _notify(self):
         with self.condition:
@@ -225,27 +368,8 @@ class SpotifyStateManager:
     def _push_to_relay_async(self):
         snap = self.get_snapshot(include_lyrics=False)
         payload = json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-        def _send():
-            with self.relay_lock:
-                try:
-                    url = "https://ntfy.sh/%s-state" % RELAY_CHANNEL
-                    req = urllib.request.Request(
-                        url,
-                        data=payload,
-                        method="POST",
-                        headers={
-                            "Content-Type": "text/plain; charset=utf-8",
-                            "User-Agent": "SpotifyiPadDisplay/1.0",
-                        },
-                    )
-                    with urllib.request.urlopen(req, timeout=5, context=SSL_CONTEXT):
-                        pass
-                    self.last_relay_push = time.time()
-                except Exception:
-                    pass
-
-        threading.Thread(target=_send, daemon=True).start()
+        topic = "spdisp/%s/state" % RELAY_CHANNEL
+        threading.Thread(target=self.mqtt.publish, args=(topic, payload, True), daemon=True).start()
 
     def _fetch_lyrics_async(self, track_id, name, artist, album, duration_sec):
         result = fetch_lyrics_from_lrclib(name, artist, album, duration_sec)
@@ -371,7 +495,7 @@ class SpotifyStateManager:
             if should_notify:
                 self._notify()
 
-            if should_push_relay or (p_state == "playing" and (now - self.last_relay_push) >= RELAY_HEARTBEAT_SEC):
+            if should_push_relay:
                 self._push_to_relay_async()
 
         except subprocess.TimeoutExpired:
@@ -449,28 +573,8 @@ class SpotifyStateManager:
             return None, None
 
     def run_relay_command_listener(self):
-        """Listen for remote control commands sent by the iPad via ntfy.sh."""
-        url = "https://ntfy.sh/%s-cmd/json" % RELAY_CHANNEL
-        while True:
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "SpotifyiPadDisplay/1.0"})
-                with urllib.request.urlopen(req, timeout=90, context=SSL_CONTEXT) as resp:
-                    for raw_line in resp:
-                        line = raw_line.decode("utf-8", errors="ignore").strip()
-                        if not line:
-                            continue
-                        try:
-                            ev = json.loads(line)
-                            if ev.get("event") != "message":
-                                continue
-                            cmd = json.loads(ev.get("message", "{}"))
-                            action = cmd.get("action")
-                            if action:
-                                self.control(action, cmd.get("value"))
-                        except Exception:
-                            pass
-            except Exception:
-                time.sleep(3.0)
+        """Run the persistent MQTT over TLS client (publish state + receive iPad commands)."""
+        self.mqtt.run_forever()
 
     def run_loop(self):
         while True:

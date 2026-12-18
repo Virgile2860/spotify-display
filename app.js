@@ -478,11 +478,11 @@
     idleView.className = "idle-view hidden";
     state.track = data.track;
 
-    // Compensate latency (works both for local and for cached ntfy.sh messages)
+    // Compensate latency (works both for local and for retained MQTT messages)
     var lagSec = 0;
-    if (useRelay && msgSentUnixSec) {
+    if (useRelay && data.serverTime) {
       var nowSec = Date.now() / 1000.0;
-      lagSec = Math.max(0, Math.min(30, nowSec - msgSentUnixSec));
+      lagSec = Math.max(0, Math.min(300, nowSec - data.serverTime));
     } else if (data.now && data.serverTime) {
       lagSec = Math.max(0, data.now - data.serverTime);
     }
@@ -556,12 +556,10 @@
   // ---- Controls ----
   function sendControl(action, value) {
     var payload = JSON.stringify({ action: action, value: value });
-    var xhr = new XMLHttpRequest();
     if (useRelay && relayChannel) {
-      xhr.open("POST", "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-cmd", true);
-      xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
-      xhr.send(payload);
+      mqttPublish("spdisp/" + relayChannel + "/cmd", payload);
     } else {
+      var xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/control", true);
       xhr.setRequestHeader("Content-Type", "application/json");
       xhr.send(payload);
@@ -682,36 +680,107 @@
     }
   }
 
-  // Mode 2: Cloud Relay (ntfy.sh) for GitHub Pages
-  function handleNtfyEvent(evObj) {
-    if (!evObj || evObj.event !== "message" || !evObj.message) return;
-    try {
-      var snap = JSON.parse(evObj.message);
-      applySnapshot(snap, evObj.time);
-    } catch (e) {}
+  // Mode 2: Cloud Relay (MQTT 3.1.1 over WebSocket on broker.emqx.io:8084)
+  // Pure ES5, zero TextEncoder dependency -> 100% iOS 12.5.8 Safari compatible
+  var mqttWs = null;
+  var mqttPingTimer = null;
+  var mqttReconnectTimer = null;
+
+  function utf8Encode(str) {
+    var bin = unescape(encodeURIComponent(str));
+    var arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
   }
 
-  function pollRelayLatest() {
-    if (!relayChannel) return;
-    var url = "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-state/json?poll=1&since=10m";
-    var xhr = new XMLHttpRequest();
-    xhr.open("GET", url, true);
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState === 4 && xhr.status === 200) {
-        var lines = xhr.responseText.split(/\r?\n/);
-        var lastEv = null;
-        for (var i = 0; i < lines.length; i++) {
-          var l = lines[i].replace(/^\s+|\s+$/g, "");
-          if (!l) continue;
-          try {
-            var parsed = JSON.parse(l);
-            if (parsed.event === "message") lastEv = parsed;
-          } catch (e) {}
-        }
-        if (lastEv) handleNtfyEvent(lastEv);
+  function utf8Decode(bytes) {
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    try {
+      return decodeURIComponent(escape(bin));
+    } catch (e) {
+      return bin;
+    }
+  }
+
+  function mqttEncodeLen(n) {
+    var out = [];
+    do {
+      var b = n % 128;
+      n = Math.floor(n / 128);
+      if (n > 0) b |= 0x80;
+      out.push(b);
+    } while (n > 0);
+    return out;
+  }
+
+  function mqttConcat(parts) {
+    var total = 0;
+    for (var i = 0; i < parts.length; i++) total += parts[i].length;
+    var out = new Uint8Array(total);
+    var offset = 0;
+    for (var j = 0; j < parts.length; j++) {
+      out.set(parts[j], offset);
+      offset += parts[j].length;
+    }
+    return out;
+  }
+
+  function mqttStr(s) {
+    var b = utf8Encode(s);
+    var hdr = new Uint8Array([(b.length >> 8) & 0xff, b.length & 0xff]);
+    return mqttConcat([hdr, b]);
+  }
+
+  function mqttBuildPacket(firstByte, body) {
+    var lenBytes = new Uint8Array(mqttEncodeLen(body.length));
+    return mqttConcat([new Uint8Array([firstByte]), lenBytes, body]);
+  }
+
+  function mqttPublish(topic, textPayload) {
+    if (!mqttWs || mqttWs.readyState !== 1) return;
+    var body = mqttConcat([mqttStr(topic), utf8Encode(textPayload)]);
+    mqttWs.send(mqttBuildPacket(0x30, body));
+  }
+
+  function parseMqttIncoming(u8) {
+    var idx = 0;
+    while (idx < u8.length) {
+      var first = u8[idx++];
+      var pktType = first >> 4;
+      var mult = 1;
+      var remLen = 0;
+      var b;
+      do {
+        if (idx >= u8.length) return;
+        b = u8[idx++];
+        remLen += (b & 0x7f) * mult;
+        mult *= 128;
+      } while ((b & 0x80) !== 0);
+
+      var pktEnd = idx + remLen;
+      if (pktEnd > u8.length) return;
+
+      if (pktType === 2) {
+        // CONNACK -> subscribe to state topic and ask Mac for fresh ping
+        var subTopic = "spdisp/" + relayChannel + "/state";
+        var subBody = mqttConcat([new Uint8Array([0, 1]), mqttStr(subTopic), new Uint8Array([0])]);
+        mqttWs.send(mqttBuildPacket(0x82, subBody));
+        connDot.className = "conn-dot online";
+        mqttPublish("spdisp/" + relayChannel + "/cmd", JSON.stringify({ action: "ping" }));
+      } else if (pktType === 3) {
+        // PUBLISH
+        var tLen = (u8[idx] << 8) | u8[idx + 1];
+        var pStart = idx + 2 + tLen;
+        var qos = (first >> 1) & 0x03;
+        if (qos > 0) pStart += 2;
+        var msgStr = utf8Decode(u8.subarray(pStart, pktEnd));
+        try {
+          applySnapshot(JSON.parse(msgStr));
+        } catch (e) {}
       }
-    };
-    xhr.send();
+      idx = pktEnd;
+    }
   }
 
   function connectRelay() {
@@ -722,31 +791,61 @@
       return;
     }
     setupView.className = "setup-view hidden";
-    pollRelayLatest();
-    // Ask Mac to immediately push fresh state
-    sendControl("ping");
 
-    if (typeof EventSource === "undefined") {
-      if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 2500);
-      return;
+    if (mqttReconnectTimer) {
+      clearTimeout(mqttReconnectTimer);
+      mqttReconnectTimer = null;
+    }
+    if (mqttPingTimer) {
+      clearInterval(mqttPingTimer);
+      mqttPingTimer = null;
     }
     try {
-      if (sse) sse.close();
-      var sseUrl = "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-state/sse";
-      sse = new EventSource(sseUrl);
-      sse.onopen = function () {
-        connDot.className = "conn-dot online";
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (mqttWs) {
+        mqttWs.onclose = null;
+        mqttWs.onerror = null;
+        mqttWs.close();
+      }
+    } catch (e) {}
+
+    try {
+      mqttWs = new WebSocket("wss://broker.emqx.io:8084/mqtt", ["mqtt"]);
+      mqttWs.binaryType = "arraybuffer";
+
+      mqttWs.onopen = function () {
+        var cid = "spdisp-ipad-" + Math.floor(Math.random() * 1000000);
+        var varHdr = new Uint8Array([0, 4, 77, 81, 84, 84, 4, 2, 0, 45]);
+        var body = mqttConcat([varHdr, mqttStr(cid)]);
+        mqttWs.send(mqttBuildPacket(0x10, body));
+
+        mqttPingTimer = setInterval(function () {
+          if (mqttWs && mqttWs.readyState === 1) {
+            mqttWs.send(new Uint8Array([0xc0, 0x00]));
+          }
+        }, 25000);
       };
-      sse.onmessage = function (ev) {
-        try { handleNtfyEvent(JSON.parse(ev.data)); } catch (e) {}
+
+      mqttWs.onmessage = function (ev) {
+        if (ev.data instanceof ArrayBuffer) {
+          parseMqttIncoming(new Uint8Array(ev.data));
+        }
       };
-      sse.onerror = function () {
+
+      mqttWs.onerror = function () {
         connDot.className = "conn-dot";
-        if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 3000);
+      };
+
+      mqttWs.onclose = function () {
+        connDot.className = "conn-dot";
+        if (mqttPingTimer) {
+          clearInterval(mqttPingTimer);
+          mqttPingTimer = null;
+        }
+        mqttReconnectTimer = setTimeout(connectRelay, 3000);
       };
     } catch (e) {
-      if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 3000);
+      connDot.className = "conn-dot";
+      mqttReconnectTimer = setTimeout(connectRelay, 4000);
     }
   }
 
