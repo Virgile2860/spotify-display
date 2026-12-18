@@ -1,0 +1,733 @@
+/* ============================================================
+   Spotify iPad Display — Pure ES5 for iOS 12.5.8 Safari
+   Supports BOTH Local Mac Server AND GitHub Pages + ntfy.sh Relay
+   ============================================================ */
+(function () {
+  "use strict";
+
+  // DOM refs
+  var bgLayerA = document.getElementById("bg-layer-a");
+  var bgLayerB = document.getElementById("bg-layer-b");
+  var connDot = document.getElementById("conn-dot");
+  var toolbar = document.getElementById("toolbar");
+  var btnOffsetMinus = document.getElementById("btn-offset-minus");
+  var btnOffsetPlus = document.getElementById("btn-offset-plus");
+  var offsetLabel = document.getElementById("offset-label");
+  var btnToggleLyrics = document.getElementById("btn-toggle-lyrics");
+  var btnTheme = document.getElementById("btn-theme");
+
+  var setupView = document.getElementById("setup-view");
+  var setupForm = document.getElementById("setup-form");
+  var setupInput = document.getElementById("setup-input");
+
+  var idleView = document.getElementById("idle-view");
+  var idleClock = document.getElementById("idle-clock");
+  var idleDate = document.getElementById("idle-date");
+  var idleStatus = document.getElementById("idle-status");
+
+  var playerView = document.getElementById("player-view");
+  var artworkWrap = document.getElementById("artwork-wrap");
+  var artworkImg = document.getElementById("artwork-img");
+  var trackTitle = document.getElementById("track-title");
+  var trackArtist = document.getElementById("track-artist");
+  var trackAlbum = document.getElementById("track-album");
+  var progressBar = document.getElementById("progress-bar");
+  var progressFill = document.getElementById("progress-fill");
+  var timeCurrent = document.getElementById("time-current");
+  var timeRemaining = document.getElementById("time-remaining");
+  var btnPrev = document.getElementById("btn-prev");
+  var btnPlayPause = document.getElementById("btn-playpause");
+  var btnNext = document.getElementById("btn-next");
+  var iconPlay = document.getElementById("icon-play");
+  var iconPause = document.getElementById("icon-pause");
+
+  var lyricsScroll = document.getElementById("lyrics-scroll");
+  var lyricsContent = document.getElementById("lyrics-content");
+
+  // Detect local vs cloud relay mode
+  function isLocalHost() {
+    var h = window.location.hostname || "";
+    if (!h || h === "localhost" || h === "127.0.0.1") return true;
+    if (h.indexOf(".local") === h.length - 6) return true;
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+    return false;
+  }
+
+  function getSavedChannel() {
+    var hash = (window.location.hash || "").replace(/^#/, "").trim();
+    if (hash && /^[a-zA-Z0-9_-]{4,64}$/.test(hash)) {
+      try { localStorage.setItem("sp_relay_channel", hash); } catch (e) {}
+      return hash;
+    }
+    try {
+      var saved = localStorage.getItem("sp_relay_channel");
+      if (saved) return saved;
+    } catch (e) {}
+    return "";
+  }
+
+  var relayChannel = getSavedChannel();
+  var useRelay = !isLocalHost() || (window.location.hash && window.location.hash.length > 4);
+
+  // State
+  var state = {
+    status: "not_running",
+    track: null,
+    lyrics: { type: "none", lines: [], plain: "" },
+    lyricsTrackId: null,
+    lyricsCache: {},
+    syncedPosition: 0,
+    syncedAtMs: Date.now(),
+    currentTrackId: null,
+    currentArtworkUrl: null,
+    activeBgLayer: "a",
+    activeLineIndex: -1,
+    lyricNodes: [],
+    showLyrics: true,
+    oledMode: false,
+    lyricsOffset: 0.0,
+    userScrollingUntil: 0,
+    scrollAnimId: null,
+    toolbarTimer: null
+  };
+
+  // ---- Utilities ----
+  function formatTime(sec) {
+    if (!sec || sec < 0 || isNaN(sec)) return "0:00";
+    var total = Math.floor(sec);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return m + ":" + (s < 10 ? "0" + s : s);
+  }
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : "" + n;
+  }
+
+  function updateClock() {
+    var d = new Date();
+    idleClock.textContent = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    var days = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
+    var months = [
+      "janvier", "février", "mars", "avril", "mai", "juin",
+      "juillet", "août", "septembre", "octobre", "novembre", "décembre"
+    ];
+    idleDate.textContent = days[d.getDay()] + " " + d.getDate() + " " + months[d.getMonth()];
+  }
+
+  function getEstimatedPosition() {
+    if (!state.track) return 0;
+    var pos = state.syncedPosition;
+    if (state.status === "playing") {
+      pos += (Date.now() - state.syncedAtMs) / 1000.0;
+    }
+    if (pos < 0) pos = 0;
+    if (state.track.duration && pos > state.track.duration) {
+      pos = state.track.duration;
+    }
+    return pos;
+  }
+
+  function wakeToolbar() {
+    toolbar.className = "toolbar awake";
+    if (state.toolbarTimer) clearTimeout(state.toolbarTimer);
+    state.toolbarTimer = setTimeout(function () {
+      toolbar.className = "toolbar";
+    }, 3500);
+  }
+
+  // ---- Smooth Scroll (iOS 12 compatible) ----
+  function smoothScrollTo(el, targetTop, durationMs) {
+    if (state.scrollAnimId) {
+      cancelAnimationFrame(state.scrollAnimId);
+      state.scrollAnimId = null;
+    }
+    var startTop = el.scrollTop;
+    var diff = targetTop - startTop;
+    if (Math.abs(diff) < 2) return;
+    var startTime = Date.now();
+    function step() {
+      var elapsed = Date.now() - startTime;
+      var t = Math.min(1, elapsed / durationMs);
+      var eased = 1 - Math.pow(1 - t, 3);
+      el.scrollTop = startTop + diff * eased;
+      if (t < 1) {
+        state.scrollAnimId = requestAnimationFrame(step);
+      } else {
+        state.scrollAnimId = null;
+      }
+    }
+    state.scrollAnimId = requestAnimationFrame(step);
+  }
+
+  // ---- Artwork Crossfade ----
+  function setArtwork(rawUrl) {
+    if (!rawUrl || rawUrl === state.currentArtworkUrl) return;
+    state.currentArtworkUrl = rawUrl;
+    var imgUrl = useRelay ? rawUrl : ("/api/artwork?url=" + encodeURIComponent(rawUrl));
+    artworkImg.src = imgUrl;
+
+    var nextLayer = state.activeBgLayer === "a" ? bgLayerB : bgLayerA;
+    var prevLayer = state.activeBgLayer === "a" ? bgLayerA : bgLayerB;
+
+    var preloader = new Image();
+    preloader.onload = function () {
+      nextLayer.style.backgroundImage = 'url("' + imgUrl + '")';
+      nextLayer.className = "bg-layer visible";
+      prevLayer.className = "bg-layer";
+      state.activeBgLayer = state.activeBgLayer === "a" ? "b" : "a";
+    };
+    preloader.src = imgUrl;
+  }
+
+  // ---- Client-side LRC parser + LRCLIB fetcher (used in Cloud Relay mode) ----
+  function parseLrc(lrcText) {
+    var lines = [];
+    if (!lrcText) return lines;
+    var rawLines = lrcText.split(/\r?\n/);
+    var tagRe = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+    for (var i = 0; i < rawLines.length; i++) {
+      var raw = rawLines[i];
+      var matches = [];
+      var m;
+      tagRe.lastIndex = 0;
+      while ((m = tagRe.exec(raw)) !== null) {
+        matches.push(m);
+      }
+      if (matches.length === 0) continue;
+      var text = raw.replace(tagRe, "").replace(/^\s+|\s+$/g, "");
+      for (var k = 0; k < matches.length; k++) {
+        var mm = matches[k];
+        var mins = parseInt(mm[1], 10);
+        var secs = parseInt(mm[2], 10);
+        var fracStr = mm[3] || "0";
+        var frac = 0;
+        if (fracStr.length === 1) frac = parseInt(fracStr, 10) / 10.0;
+        else if (fracStr.length === 2) frac = parseInt(fracStr, 10) / 100.0;
+        else frac = parseInt(fracStr.slice(0, 3), 10) / 1000.0;
+        lines.push({ time: Math.round((mins * 60 + secs + frac) * 1000) / 1000, text: text });
+      }
+    }
+    lines.sort(function (a, b) { return a.time - b.time; });
+    return lines;
+  }
+
+  function cleanTrackTitle(title) {
+    var cleaned = (title || "").replace(/\s*[\(\[].*?[\)\]]/g, "");
+    cleaned = cleaned.replace(/\s+-\s+(remaster|radio edit|single|album|live|mono|stereo|deluxe|bonus|version|edit|acoustic|feat\.?).*$/i, "");
+    cleaned = cleaned.replace(/^\s+|\s+$/g, "");
+    return cleaned || title;
+  }
+
+  function xhrGetJson(url, cb) {
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            cb(null, JSON.parse(xhr.responseText));
+          } catch (e) {
+            cb(e, null);
+          }
+        } else {
+          cb(new Error("HTTP " + xhr.status), null);
+        }
+      }
+    };
+    xhr.send();
+  }
+
+  function fetchLyricsClientSide(track) {
+    var trackId = track.id;
+    if (state.lyricsCache[trackId]) {
+      state.lyricsTrackId = trackId;
+      renderLyrics(state.lyricsCache[trackId]);
+      return;
+    }
+
+    state.lyricsTrackId = trackId;
+    renderLyrics({ type: "loading", lines: [], plain: "" });
+
+    var primaryArtist = (track.artist || "").split(",")[0].replace(/^\s+|\s+$/g, "");
+    var dur = Math.round(track.duration || 0);
+
+    function finish(result) {
+      state.lyricsCache[trackId] = result;
+      if (state.currentTrackId === trackId) {
+        state.lyricsTrackId = trackId;
+        renderLyrics(result);
+      }
+    }
+
+    function trySearch(qParams, onMiss) {
+      var parts = [];
+      for (var k in qParams) {
+        if (qParams.hasOwnProperty(k)) {
+          parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(qParams[k]));
+        }
+      }
+      xhrGetJson("https://lrclib.net/api/search?" + parts.join("&"), function (err, results) {
+        if (!err && results && results.length > 0) {
+          var synced = [];
+          var plain = null;
+          for (var i = 0; i < results.length; i++) {
+            var r = results[i];
+            if (r.syncedLyrics) synced.push(r);
+            if (!plain && r.plainLyrics) plain = r.plainLyrics;
+          }
+          if (synced.length > 0) {
+            synced.sort(function (a, b) {
+              return Math.abs((a.duration || dur) - dur) - Math.abs((b.duration || dur) - dur);
+            });
+            if (Math.abs((synced[0].duration || dur) - dur) <= 18) {
+              finish({ type: "synced", lines: parseLrc(synced[0].syncedLyrics), plain: "" });
+              return;
+            }
+          }
+          if (plain) {
+            finish({ type: "plain", lines: [], plain: plain });
+            return;
+          }
+        }
+        onMiss();
+      });
+    }
+
+    // 1. Exact /api/get
+    var getUrl = "https://lrclib.net/api/get?track_name=" + encodeURIComponent(track.name || "") +
+      "&artist_name=" + encodeURIComponent(primaryArtist) +
+      "&album_name=" + encodeURIComponent(track.album || "") +
+      "&duration=" + encodeURIComponent(dur);
+
+    xhrGetJson(getUrl, function (err, data) {
+      if (!err && data) {
+        if (data.instrumental) {
+          finish({ type: "instrumental", lines: [], plain: "" });
+          return;
+        }
+        if (data.syncedLyrics) {
+          finish({ type: "synced", lines: parseLrc(data.syncedLyrics), plain: "" });
+          return;
+        }
+        if (data.plainLyrics) {
+          finish({ type: "plain", lines: [], plain: data.plainLyrics });
+          return;
+        }
+      }
+      // 2. Search exact title + artist
+      trySearch({ track_name: track.name || "", artist_name: primaryArtist }, function () {
+        // 3. Search cleaned title + artist
+        var cleaned = cleanTrackTitle(track.name || "");
+        trySearch({ q: cleaned + " " + primaryArtist }, function () {
+          finish({ type: "none", lines: [], plain: "" });
+        });
+      });
+    });
+  }
+
+  // ---- Lyrics Rendering ----
+  function updateLayoutLyricsClass() {
+    var hasLyricsContent =
+      state.showLyrics &&
+      state.lyrics &&
+      (state.lyrics.type === "synced" ||
+        state.lyrics.type === "plain" ||
+        state.lyrics.type === "loading");
+
+    playerView.className = hasLyricsContent ? "player-view" : "player-view no-lyrics";
+  }
+
+  function renderLyrics(lyricsObj) {
+    state.lyrics = lyricsObj || { type: "none", lines: [], plain: "" };
+    state.activeLineIndex = -1;
+    state.lyricNodes = [];
+    lyricsContent.innerHTML = "";
+
+    updateLayoutLyricsClass();
+
+    if (state.lyrics.type === "loading") {
+      var loadingEl = document.createElement("div");
+      loadingEl.className = "lyric-placeholder";
+      loadingEl.textContent = "Recherche des paroles…";
+      lyricsContent.appendChild(loadingEl);
+      return;
+    }
+
+    if (state.lyrics.type === "synced" && state.lyrics.lines && state.lyrics.lines.length > 0) {
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < state.lyrics.lines.length; i++) {
+        (function (item) {
+          var div = document.createElement("div");
+          var isEmpty = !item.text || item.text.replace(/\s+/g, "") === "";
+          div.className = isEmpty ? "lyric-line empty-beat" : "lyric-line";
+          div.textContent = isEmpty ? "• • •" : item.text;
+          div.onclick = function () {
+            sendControl("seek", item.time);
+          };
+          frag.appendChild(div);
+          state.lyricNodes.push(div);
+        })(state.lyrics.lines[i]);
+      }
+      lyricsContent.appendChild(frag);
+      lyricsScroll.scrollTop = 0;
+      return;
+    }
+
+    if (state.lyrics.type === "plain" && state.lyrics.plain) {
+      var plainEl = document.createElement("div");
+      plainEl.className = "lyric-plain";
+      plainEl.textContent = state.lyrics.plain;
+      lyricsContent.appendChild(plainEl);
+      lyricsScroll.scrollTop = 0;
+      return;
+    }
+  }
+
+  function syncActiveLyric(posSec) {
+    if (state.lyrics.type !== "synced" || !state.lyrics.lines || state.lyrics.lines.length === 0) {
+      return;
+    }
+    var adjusted = posSec + state.lyricsOffset;
+    var lines = state.lyrics.lines;
+    var idx = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].time <= adjusted + 0.15) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+
+    if (idx === state.activeLineIndex) return;
+    state.activeLineIndex = idx;
+
+    for (var j = 0; j < state.lyricNodes.length; j++) {
+      var node = state.lyricNodes[j];
+      var isEmpty = !lines[j].text || lines[j].text.replace(/\s+/g, "") === "";
+      var base = isEmpty ? "lyric-line empty-beat" : "lyric-line";
+      if (j === idx) node.className = base + " active";
+      else if (j < idx) node.className = base + " past";
+      else node.className = base;
+    }
+
+    if (idx >= 0 && state.lyricNodes[idx] && Date.now() > state.userScrollingUntil) {
+      var activeEl = state.lyricNodes[idx];
+      var containerH = lyricsScroll.clientHeight;
+      var targetTop = activeEl.offsetTop - containerH * 0.36 + activeEl.offsetHeight * 0.5;
+      if (targetTop < 0) targetTop = 0;
+      smoothScrollTo(lyricsScroll, targetTop, 420);
+    }
+  }
+
+  // ---- Apply Server Snapshot ----
+  function applySnapshot(data, msgSentUnixSec) {
+    if (!data) return;
+
+    connDot.className = "conn-dot online";
+    setupView.className = "setup-view hidden";
+    state.status = data.status || "not_running";
+
+    if (!data.track || (state.status !== "playing" && state.status !== "paused")) {
+      playerView.className = "player-view hidden";
+      idleView.className = "idle-view";
+      bgLayerA.className = "bg-layer";
+      bgLayerB.className = "bg-layer";
+      state.track = null;
+      state.currentTrackId = null;
+
+      if (data.error) {
+        idleStatus.textContent = data.error;
+      } else if (state.status === "stopped") {
+        idleStatus.textContent = "Spotify est en pause / arrêté sur ton Mac.";
+      } else {
+        idleStatus.textContent = "Lance Spotify sur ton Mac pour afficher la musique ici.";
+      }
+      return;
+    }
+
+    idleView.className = "idle-view hidden";
+    state.track = data.track;
+
+    // Compensate latency (works both for local and for cached ntfy.sh messages)
+    var lagSec = 0;
+    if (useRelay && msgSentUnixSec) {
+      var nowSec = Date.now() / 1000.0;
+      lagSec = Math.max(0, Math.min(30, nowSec - msgSentUnixSec));
+    } else if (data.now && data.serverTime) {
+      lagSec = Math.max(0, data.now - data.serverTime);
+    }
+    state.syncedPosition = data.track.position + (state.status === "playing" ? lagSec : 0);
+    state.syncedAtMs = Date.now();
+
+    // Play/Pause visual state (use style.display on <svg> for Safari strict mode)
+    if (state.status === "playing") {
+      artworkWrap.className = "artwork-wrap";
+      iconPlay.style.display = "none";
+      iconPause.style.display = "block";
+    } else {
+      artworkWrap.className = "artwork-wrap paused";
+      iconPlay.style.display = "block";
+      iconPause.style.display = "none";
+    }
+
+    var trackChanged = data.track.id !== state.currentTrackId;
+    if (trackChanged) {
+      state.currentTrackId = data.track.id;
+      trackTitle.textContent = data.track.name || "—";
+      trackArtist.textContent = data.track.artist || "—";
+      trackAlbum.textContent = data.track.album || "";
+      setArtwork(data.track.artworkUrl);
+    }
+
+    // Lyrics
+    if (useRelay) {
+      if (trackChanged || state.lyricsTrackId !== data.track.id) {
+        fetchLyricsClientSide(data.track);
+      } else {
+        updateLayoutLyricsClass();
+      }
+    } else if (data.lyrics) {
+      var lyricsChanged =
+        data.lyricsTrackId !== state.lyricsTrackId ||
+        data.lyrics.type !== state.lyrics.type ||
+        (data.lyrics.lines && state.lyrics.lines && data.lyrics.lines.length !== state.lyrics.lines.length);
+
+      if (lyricsChanged) {
+        state.lyricsTrackId = data.lyricsTrackId;
+        renderLyrics(data.lyrics);
+      } else {
+        updateLayoutLyricsClass();
+      }
+    } else {
+      updateLayoutLyricsClass();
+    }
+  }
+
+  // ---- 60fps UI Ticker ----
+  function tick() {
+    if (state.track) {
+      var pos = getEstimatedPosition();
+      var dur = state.track.duration || 1;
+      var pct = Math.min(100, Math.max(0, (pos / dur) * 100));
+      progressFill.style.width = pct.toFixed(2) + "%";
+      timeCurrent.textContent = formatTime(pos);
+      timeRemaining.textContent = "-" + formatTime(Math.max(0, dur - pos));
+      syncActiveLyric(pos);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ---- Controls ----
+  function sendControl(action, value) {
+    var payload = JSON.stringify({ action: action, value: value });
+    var xhr = new XMLHttpRequest();
+    if (useRelay && relayChannel) {
+      xhr.open("POST", "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-cmd", true);
+      xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+      xhr.send(payload);
+    } else {
+      xhr.open("POST", "/api/control", true);
+      xhr.setRequestHeader("Content-Type", "application/json");
+      xhr.send(payload);
+    }
+  }
+
+  btnPlayPause.onclick = function () { sendControl("playpause"); };
+  btnPrev.onclick = function () { sendControl("previous"); };
+  btnNext.onclick = function () { sendControl("next"); };
+
+  progressBar.onclick = function (e) {
+    if (!state.track || !state.track.duration) return;
+    var rect = progressBar.getBoundingClientRect();
+    var x = e.clientX - rect.left;
+    var ratio = Math.max(0, Math.min(1, x / rect.width));
+    var target = ratio * state.track.duration;
+    state.syncedPosition = target;
+    state.syncedAtMs = Date.now();
+    sendControl("seek", target);
+  };
+
+  btnToggleLyrics.onclick = function () {
+    state.showLyrics = !state.showLyrics;
+    btnToggleLyrics.className = state.showLyrics ? "tool-btn active" : "tool-btn";
+    updateLayoutLyricsClass();
+    wakeToolbar();
+  };
+
+  btnTheme.onclick = function () {
+    state.oledMode = !state.oledMode;
+    document.body.className = state.oledMode ? "theme-oled" : "theme-ambient";
+    btnTheme.className = state.oledMode ? "tool-btn active" : "tool-btn";
+    wakeToolbar();
+  };
+
+  function updateOffsetUI() {
+    var sign = state.lyricsOffset > 0 ? "+" : "";
+    offsetLabel.textContent = sign + state.lyricsOffset.toFixed(1) + "s";
+  }
+
+  btnOffsetMinus.onclick = function () {
+    state.lyricsOffset = Math.round((state.lyricsOffset - 0.5) * 10) / 10;
+    updateOffsetUI();
+    wakeToolbar();
+  };
+
+  btnOffsetPlus.onclick = function () {
+    state.lyricsOffset = Math.round((state.lyricsOffset + 0.5) * 10) / 10;
+    updateOffsetUI();
+    wakeToolbar();
+  };
+
+  lyricsScroll.addEventListener("touchstart", function () {
+    state.userScrollingUntil = Date.now() + 4500;
+  }, false);
+
+  lyricsScroll.addEventListener("wheel", function () {
+    state.userScrollingUntil = Date.now() + 4500;
+  }, false);
+
+  document.addEventListener("touchstart", wakeToolbar, false);
+  document.addEventListener("mousemove", wakeToolbar, false);
+
+  // ---- Connections ----
+  var sse = null;
+  var pollTimer = null;
+
+  // Mode 1: Local Mac Server
+  function fetchLocalStateOnce() {
+    var xhr = new XMLHttpRequest();
+    var q = state.lyricsTrackId ? "?lyricsTrackId=" + encodeURIComponent(state.lyricsTrackId) : "";
+    xhr.open("GET", "/api/state" + q, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4) {
+        if (xhr.status === 200) {
+          try { applySnapshot(JSON.parse(xhr.responseText)); } catch (e) {}
+        } else {
+          connDot.className = "conn-dot";
+        }
+      }
+    };
+    xhr.send();
+  }
+
+  function connectLocal() {
+    fetchLocalStateOnce();
+    if (typeof EventSource === "undefined") {
+      if (!pollTimer) pollTimer = setInterval(fetchLocalStateOnce, 1200);
+      return;
+    }
+    try {
+      if (sse) sse.close();
+      sse = new EventSource("/api/events");
+      sse.onopen = function () {
+        connDot.className = "conn-dot online";
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      };
+      sse.onmessage = function (ev) {
+        try { applySnapshot(JSON.parse(ev.data)); } catch (e) {}
+      };
+      sse.onerror = function () {
+        connDot.className = "conn-dot";
+        if (!pollTimer) pollTimer = setInterval(fetchLocalStateOnce, 1200);
+      };
+    } catch (e) {
+      if (!pollTimer) pollTimer = setInterval(fetchLocalStateOnce, 1200);
+    }
+  }
+
+  // Mode 2: Cloud Relay (ntfy.sh) for GitHub Pages
+  function handleNtfyEvent(evObj) {
+    if (!evObj || evObj.event !== "message" || !evObj.message) return;
+    try {
+      var snap = JSON.parse(evObj.message);
+      applySnapshot(snap, evObj.time);
+    } catch (e) {}
+  }
+
+  function pollRelayLatest() {
+    if (!relayChannel) return;
+    var url = "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-state/json?poll=1&since=10m";
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", url, true);
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4 && xhr.status === 200) {
+        var lines = xhr.responseText.split(/\r?\n/);
+        var lastEv = null;
+        for (var i = 0; i < lines.length; i++) {
+          var l = lines[i].replace(/^\s+|\s+$/g, "");
+          if (!l) continue;
+          try {
+            var parsed = JSON.parse(l);
+            if (parsed.event === "message") lastEv = parsed;
+          } catch (e) {}
+        }
+        if (lastEv) handleNtfyEvent(lastEv);
+      }
+    };
+    xhr.send();
+  }
+
+  function connectRelay() {
+    if (!relayChannel) {
+      setupView.className = "setup-view";
+      idleView.className = "idle-view hidden";
+      playerView.className = "player-view hidden";
+      return;
+    }
+    setupView.className = "setup-view hidden";
+    pollRelayLatest();
+    // Ask Mac to immediately push fresh state
+    sendControl("ping");
+
+    if (typeof EventSource === "undefined") {
+      if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 2500);
+      return;
+    }
+    try {
+      if (sse) sse.close();
+      var sseUrl = "https://ntfy.sh/" + encodeURIComponent(relayChannel) + "-state/sse";
+      sse = new EventSource(sseUrl);
+      sse.onopen = function () {
+        connDot.className = "conn-dot online";
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      };
+      sse.onmessage = function (ev) {
+        try { handleNtfyEvent(JSON.parse(ev.data)); } catch (e) {}
+      };
+      sse.onerror = function () {
+        connDot.className = "conn-dot";
+        if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 3000);
+      };
+    } catch (e) {
+      if (!pollTimer) pollTimer = setInterval(pollRelayLatest, 3000);
+    }
+  }
+
+  // Setup form submit
+  setupForm.onsubmit = function (e) {
+    e.preventDefault();
+    var val = (setupInput.value || "").replace(/^\s+|\s+$/g, "");
+    if (!val) return;
+    relayChannel = val;
+    try { localStorage.setItem("sp_relay_channel", val); } catch (err) {}
+    window.location.hash = "#" + val;
+    idleView.className = "idle-view";
+    connectRelay();
+  };
+
+  // Reconnect cleanly when iPad wakes from sleep
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) {
+      if (useRelay) connectRelay();
+      else connectLocal();
+    }
+  }, false);
+
+  // Init
+  updateClock();
+  setInterval(updateClock, 10000);
+  if (useRelay) connectRelay();
+  else connectLocal();
+  requestAnimationFrame(tick);
+})();

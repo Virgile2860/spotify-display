@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Now Playing">
+  <meta name="format-detection" content="telephone=no">
+  <title>Spotify Display</title>
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css?v=3">
+</head>
+<body class="theme-ambient">
+  <!-- Dynamic blurred album art backdrop (2 layers for smooth crossfade) -->
+  <div id="bg-layer-a" class="bg-layer"></div>
+  <div id="bg-layer-b" class="bg-layer"></div>
+  <div class="bg-scrim"></div>
+
+  <!-- Top subtle toolbar -->
+  <div id="toolbar" class="toolbar">
+    <div id="conn-dot" class="conn-dot" title="Connexion au Mac"></div>
+    <div class="toolbar-actions">
+      <button id="btn-offset-minus" class="tool-btn" type="button" title="Avancer les paroles de 0.5s">-0.5s</button>
+      <span id="offset-label" class="offset-label">0.0s</span>
+      <button id="btn-offset-plus" class="tool-btn" type="button" title="Retarder les paroles de 0.5s">+0.5s</button>
+      <button id="btn-toggle-lyrics" class="tool-btn active" type="button" title="Afficher/Masquer les paroles">Paroles</button>
+      <button id="btn-theme" class="tool-btn" type="button" title="Changer de thème">OLED</button>
+    </div>
+  </div>
+
+  <!-- Channel setup card (shown only on GitHub Pages if no code is saved yet) -->
+  <div id="setup-view" class="setup-view hidden">
+    <div class="setup-card">
+      <div class="setup-title">Connexion au Mac</div>
+      <div class="setup-desc">Entre le code de session affiché sur ton Mac (ex: <code>spv-xxxxxxxx</code>) :</div>
+      <form id="setup-form" class="setup-form">
+        <input id="setup-input" class="setup-input" type="text" placeholder="spv-xxxxxxxx" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+        <button class="setup-submit" type="submit">Connecter</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Standby / Idle Clock Screen -->
+  <div id="idle-view" class="idle-view">
+    <div class="idle-clock" id="idle-clock">--:--</div>
+    <div class="idle-date" id="idle-date"></div>
+    <div class="idle-status" id="idle-status">En attente de Spotify sur ton Mac…</div>
+  </div>
+
+  <!-- Active Player View -->
+  <div id="player-view" class="player-view hidden">
+    <!-- Left Column: Big Artwork + Track Info + Progress + Controls -->
+    <div class="left-col">
+      <div class="artwork-wrap" id="artwork-wrap">
+        <div class="artwork-box">
+          <img id="artwork-img" class="artwork-img" src="" alt="">
+        </div>
+      </div>
+
+      <div class="track-meta">
+        <div id="track-title" class="track-title">—</div>
+        <div id="track-artist" class="track-artist">—</div>
+        <div id="track-album" class="track-album"></div>
+      </div>
+
+      <div class="progress-section">
+        <div id="progress-bar" class="progress-bar">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div class="time-row">
+          <span id="time-current">0:00</span>
+          <span id="time-remaining">-0:00</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="btn-prev" class="ctrl-btn" type="button" aria-label="Précédent">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+            <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>
+          </svg>
+        </button>
+        <button id="btn-playpause" class="ctrl-btn ctrl-play" type="button" aria-label="Lecture / Pause">
+          <svg id="icon-play" viewBox="0 0 24 24" width="34" height="34" fill="currentColor">
+            <path d="M8 5v14l11-7z"/>
+          </svg>
+          <svg id="icon-pause" style="display:none" viewBox="0 0 24 24" width="34" height="34" fill="currentColor">
+            <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+          </svg>
+        </button>
+        <button id="btn-next" class="ctrl-btn" type="button" aria-label="Suivant">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+            <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Right Column: Synced Lyrics -->
+    <div id="right-col" class="right-col">
+      <div id="lyrics-scroll" class="lyrics-scroll">
+        <div id="lyrics-content" class="lyrics-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=3"></script>
+</body>
+</html>
