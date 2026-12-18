@@ -6,10 +6,8 @@
   "use strict";
 
   // DOM refs
-  var bgSetA = document.getElementById("bg-set-a");
-  var bgSetB = document.getElementById("bg-set-b");
-  var bgOrbsA = bgSetA.getElementsByClassName("bg-orb");
-  var bgOrbsB = bgSetB.getElementsByClassName("bg-orb");
+  var bgLayerA = document.getElementById("bg-layer-a");
+  var bgLayerB = document.getElementById("bg-layer-b");
   var artworkGlow = document.getElementById("artwork-glow");
   var connDot = document.getElementById("conn-dot");
   var toolbar = document.getElementById("toolbar");
@@ -17,6 +15,7 @@
   var btnOffsetPlus = document.getElementById("btn-offset-plus");
   var offsetLabel = document.getElementById("offset-label");
   var btnToggleLyrics = document.getElementById("btn-toggle-lyrics");
+  var btnAnim = document.getElementById("btn-anim");
   var btnTheme = document.getElementById("btn-theme");
 
   var setupView = document.getElementById("setup-view");
@@ -72,6 +71,9 @@
   var relayChannel = getSavedChannel();
   var useRelay = !isLocalHost() || (window.location.hash && window.location.hash.length > 4);
 
+  var savedNoAnim = false;
+  try { savedNoAnim = localStorage.getItem("sp_no_anim") === "1"; } catch (e) {}
+
   // State
   var state = {
     status: "not_running",
@@ -88,10 +90,13 @@
     lyricNodes: [],
     showLyrics: true,
     oledMode: false,
+    noAnim: savedNoAnim,
     lyricsOffset: 0.0,
     userScrollingUntil: 0,
     scrollAnimId: null,
-    toolbarTimer: null
+    toolbarTimer: null,
+    lastSecRendered: -1,
+    lastPctRendered: ""
   };
 
   // ---- Utilities ----
@@ -139,11 +144,15 @@
     }, 3500);
   }
 
-  // ---- Smooth Scroll (iOS 12 compatible) ----
+  // ---- Smooth Scroll (instant in noAnim mode for max fluidity) ----
   function smoothScrollTo(el, targetTop, durationMs) {
     if (state.scrollAnimId) {
       cancelAnimationFrame(state.scrollAnimId);
       state.scrollAnimId = null;
+    }
+    if (state.noAnim) {
+      el.scrollTop = targetTop;
+      return;
     }
     var startTop = el.scrollTop;
     var diff = targetTop - startTop;
@@ -164,36 +173,32 @@
   }
 
   function updateBodyClasses() {
-    var themeCls = state.oledMode ? "theme-oled" : "theme-ambient";
-    var playCls = state.status === "playing" ? "is-playing" : "is-paused";
-    document.body.className = themeCls + " " + playCls;
+    var cls = state.oledMode ? "theme-oled" : "theme-ambient";
+    cls += state.status === "playing" ? " is-playing" : " is-paused";
+    if (state.noAnim) cls += " no-anim";
+    document.body.className = cls;
+    btnAnim.className = state.noAnim ? "tool-btn" : "tool-btn active";
   }
 
-  // ---- Artwork Crossfade (living dual-orb backdrop + artwork glow) ----
+  // ---- Artwork Crossfade (lightweight single layer for iPad mini) ----
   function setArtwork(rawUrl) {
     if (!rawUrl || rawUrl === state.currentArtworkUrl) return;
     state.currentArtworkUrl = rawUrl;
     var imgUrl = useRelay ? rawUrl : ("/api/artwork?url=" + encodeURIComponent(rawUrl));
-    artworkImg.style.opacity = "0.25";
     artworkImg.src = imgUrl;
-    artworkGlow.style.backgroundImage = 'url("' + imgUrl + '")';
+    if (!state.noAnim) {
+      artworkGlow.style.backgroundImage = 'url("' + imgUrl + '")';
+    }
 
-    var nextSet = state.activeBgLayer === "a" ? bgSetB : bgSetA;
-    var prevSet = state.activeBgLayer === "a" ? bgSetA : bgSetB;
-    var nextOrbs = state.activeBgLayer === "a" ? bgOrbsB : bgOrbsA;
+    var nextLayer = state.activeBgLayer === "a" ? bgLayerB : bgLayerA;
+    var prevLayer = state.activeBgLayer === "a" ? bgLayerA : bgLayerB;
 
     var preloader = new Image();
     preloader.onload = function () {
-      artworkImg.style.opacity = "1";
-      for (var i = 0; i < nextOrbs.length; i++) {
-        nextOrbs[i].style.backgroundImage = 'url("' + imgUrl + '")';
-      }
-      nextSet.className = "bg-set visible";
-      prevSet.className = "bg-set";
+      nextLayer.style.backgroundImage = 'url("' + imgUrl + '")';
+      nextLayer.className = "bg-layer visible";
+      prevLayer.className = "bg-layer";
       state.activeBgLayer = state.activeBgLayer === "a" ? "b" : "a";
-    };
-    preloader.onerror = function () {
-      artworkImg.style.opacity = "1";
     };
     preloader.src = imgUrl;
   }
@@ -454,8 +459,8 @@
     if (!data.track || (state.status !== "playing" && state.status !== "paused")) {
       playerView.className = "player-view hidden";
       idleView.className = "idle-view";
-      bgSetA.className = "bg-set";
-      bgSetB.className = "bg-set";
+      bgLayerA.className = "bg-layer";
+      bgLayerB.className = "bg-layer";
       state.track = null;
       state.currentTrackId = null;
       updateBodyClasses();
@@ -529,18 +534,23 @@
     }
   }
 
-  // ---- 60fps UI Ticker ----
+  // ---- Lightweight 5Hz UI Ticker (90% less CPU on iPad mini vs 60fps loop) ----
   function tick() {
-    if (state.track) {
-      var pos = getEstimatedPosition();
-      var dur = state.track.duration || 1;
-      var pct = Math.min(100, Math.max(0, (pos / dur) * 100));
-      progressFill.style.width = pct.toFixed(2) + "%";
+    if (!state.track) return;
+    var pos = getEstimatedPosition();
+    var dur = state.track.duration || 1;
+    var pct = Math.min(100, Math.max(0, (pos / dur) * 100)).toFixed(1) + "%";
+    if (pct !== state.lastPctRendered) {
+      state.lastPctRendered = pct;
+      progressFill.style.width = pct;
+    }
+    var secFloor = Math.floor(pos);
+    if (secFloor !== state.lastSecRendered) {
+      state.lastSecRendered = secFloor;
       timeCurrent.textContent = formatTime(pos);
       timeRemaining.textContent = "-" + formatTime(Math.max(0, dur - pos));
-      syncActiveLyric(pos);
     }
-    requestAnimationFrame(tick);
+    syncActiveLyric(pos);
   }
 
   // ---- Controls ----
@@ -577,6 +587,17 @@
     state.showLyrics = !state.showLyrics;
     btnToggleLyrics.className = state.showLyrics ? "tool-btn active" : "tool-btn";
     updateLayoutLyricsClass();
+    wakeToolbar();
+  };
+
+  btnAnim.onclick = function () {
+    state.noAnim = !state.noAnim;
+    try { localStorage.setItem("sp_no_anim", state.noAnim ? "1" : "0"); } catch (e) {}
+    if (!state.noAnim && state.currentArtworkUrl) {
+      var imgUrl = useRelay ? state.currentArtworkUrl : ("/api/artwork?url=" + encodeURIComponent(state.currentArtworkUrl));
+      artworkGlow.style.backgroundImage = 'url("' + imgUrl + '")';
+    }
+    updateBodyClasses();
     wakeToolbar();
   };
 
@@ -750,9 +771,10 @@
   }, false);
 
   // Init
+  updateBodyClasses();
   updateClock();
   setInterval(updateClock, 10000);
   if (useRelay) connectRelay();
   else connectLocal();
-  requestAnimationFrame(tick);
+  setInterval(tick, 200);
 })();

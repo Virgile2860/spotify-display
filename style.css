@@ -27,7 +27,7 @@ html, body {
   display: none !important;
 }
 
-/* ---- Animated Living Blurred Mesh Backdrop ---- */
+/* ---- Lightweight Blurred Backdrop (iPad mini / iOS 12 safe) ---- */
 .bg-stage {
   position: fixed;
   top: 0;
@@ -37,111 +37,82 @@ html, body {
   overflow: hidden;
   z-index: 0;
   pointer-events: none;
-  -webkit-transition: opacity 0.8s ease;
-  transition: opacity 0.8s ease;
 }
 
-.bg-set {
+.bg-layer {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
+  top: -12%;
+  left: -12%;
+  width: 124%;
+  height: 124%;
+  background-size: cover;
+  background-position: center center;
+  -webkit-filter: blur(36px) saturate(1.75) brightness(0.5);
+  filter: blur(36px) saturate(1.75) brightness(0.5);
   opacity: 0;
-  -webkit-transition: opacity 1.4s ease;
-  transition: opacity 1.4s ease;
+  -webkit-transition: opacity 0.9s ease;
+  transition: opacity 0.9s ease;
+  -webkit-transform: translate3d(0, 0, 0);
+  transform: translate3d(0, 0, 0);
 }
 
-.bg-set.visible {
+.bg-layer.visible {
   opacity: 1;
 }
 
-.bg-orb {
-  position: absolute;
-  top: -35%;
-  left: -35%;
-  width: 170%;
-  height: 170%;
-  background-size: cover;
-  background-position: center center;
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
-  will-change: transform;
+body.is-playing:not(.no-anim) .bg-layer.visible {
+  -webkit-animation: gentleDrift 30s ease-in-out infinite alternate;
+  animation: gentleDrift 30s ease-in-out infinite alternate;
 }
 
-.bg-orb-1 {
-  -webkit-filter: blur(65px) saturate(2.1) brightness(0.62);
-  filter: blur(65px) saturate(2.1) brightness(0.62);
-  -webkit-animation: meshDriftA 26s ease-in-out infinite alternate;
-  animation: meshDriftA 26s ease-in-out infinite alternate;
-}
-
-.bg-orb-2 {
-  opacity: 0.65;
-  -webkit-filter: blur(80px) saturate(2.4) brightness(0.55) contrast(1.15);
-  filter: blur(80px) saturate(2.4) brightness(0.55) contrast(1.15);
-  mix-blend-mode: screen;
-  -webkit-animation: meshDriftB 34s ease-in-out infinite alternate;
-  animation: meshDriftB 34s ease-in-out infinite alternate;
-}
-
-@-webkit-keyframes meshDriftA {
+@-webkit-keyframes gentleDrift {
   0% {
-    -webkit-transform: translate3d(-4%, -3%, 0) rotate(0deg) scale(1.06);
-  }
-  50% {
-    -webkit-transform: translate3d(5%, 4%, 0) rotate(16deg) scale(1.18);
+    -webkit-transform: translate3d(-2%, -2%, 0) scale(1.04);
   }
   100% {
-    -webkit-transform: translate3d(-2%, 6%, 0) rotate(-12deg) scale(1.1);
+    -webkit-transform: translate3d(2%, 2%, 0) scale(1.1);
   }
 }
 
-@keyframes meshDriftA {
+@keyframes gentleDrift {
   0% {
-    transform: translate3d(-4%, -3%, 0) rotate(0deg) scale(1.06);
-  }
-  50% {
-    transform: translate3d(5%, 4%, 0) rotate(16deg) scale(1.18);
+    transform: translate3d(-2%, -2%, 0) scale(1.04);
   }
   100% {
-    transform: translate3d(-2%, 6%, 0) rotate(-12deg) scale(1.1);
+    transform: translate3d(2%, 2%, 0) scale(1.1);
   }
 }
 
-@-webkit-keyframes meshDriftB {
-  0% {
-    -webkit-transform: translate3d(6%, 4%, 0) rotate(180deg) scale(1.12);
-  }
-  50% {
-    -webkit-transform: translate3d(-5%, -4%, 0) rotate(155deg) scale(1.24);
-  }
-  100% {
-    -webkit-transform: translate3d(3%, -6%, 0) rotate(205deg) scale(1.08);
-  }
+/* No-animation / Eco mode for smooth performance on older iPads */
+body.no-anim .bg-layer {
+  -webkit-animation: none !important;
+  animation: none !important;
+  -webkit-transition: none !important;
+  transition: none !important;
+  -webkit-filter: blur(28px) saturate(1.4) brightness(0.45);
+  filter: blur(28px) saturate(1.4) brightness(0.45);
 }
 
-@keyframes meshDriftB {
-  0% {
-    transform: translate3d(6%, 4%, 0) rotate(180deg) scale(1.12);
-  }
-  50% {
-    transform: translate3d(-5%, -4%, 0) rotate(155deg) scale(1.24);
-  }
-  100% {
-    transform: translate3d(3%, -6%, 0) rotate(205deg) scale(1.08);
-  }
+body.no-anim .artwork-glow {
+  display: none !important;
 }
 
-/* Gently calm the backdrop when paused */
-body.is-paused .bg-orb-1,
-body.is-paused .bg-orb-2 {
-  -webkit-animation-play-state: paused;
-  animation-play-state: paused;
+body.no-anim .eq-bar {
+  -webkit-animation: none !important;
+  animation: none !important;
 }
 
-body.is-paused .bg-stage {
-  opacity: 0.65;
+body.no-anim .lyric-line {
+  -webkit-transition: none !important;
+  transition: none !important;
+  -webkit-animation: none !important;
+  animation: none !important;
+}
+
+body.no-anim .artwork-wrap,
+body.no-anim .left-col {
+  -webkit-transition: none !important;
+  transition: none !important;
 }
 
 .bg-vignette {
@@ -513,8 +484,8 @@ body.is-paused .artwork-glow {
   height: 100%;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.94);
-  -webkit-box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
+  -webkit-transition: width 0.25s linear;
+  transition: width 0.25s linear;
 }
 
 .time-row {

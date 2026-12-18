@@ -9,19 +9,13 @@
   <meta name="format-detection" content="telephone=no">
   <title>Spotify Display</title>
   <link rel="apple-touch-icon" href="icon.png">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body class="theme-ambient is-paused">
-  <!-- Animated living mesh backdrop (2 crossfade sets x 2 drifting layers, GPU accelerated) -->
+  <!-- Lightweight blurred backdrop (single GPU layer per crossfade, iPad mini safe) -->
   <div class="bg-stage">
-    <div id="bg-set-a" class="bg-set">
-      <div class="bg-orb bg-orb-1"></div>
-      <div class="bg-orb bg-orb-2"></div>
-    </div>
-    <div id="bg-set-b" class="bg-set">
-      <div class="bg-orb bg-orb-1"></div>
-      <div class="bg-orb bg-orb-2"></div>
-    </div>
+    <div id="bg-layer-a" class="bg-layer"></div>
+    <div id="bg-layer-b" class="bg-layer"></div>
   </div>
   <div class="bg-vignette"></div>
 
@@ -40,6 +34,7 @@
       <span id="offset-label" class="offset-label">0.0s</span>
       <button id="btn-offset-plus" class="tool-btn" type="button" title="Retarder les paroles de 0.5s">+0.5s</button>
       <button id="btn-toggle-lyrics" class="tool-btn active" type="button" title="Afficher/Masquer les paroles">Paroles</button>
+      <button id="btn-anim" class="tool-btn active" type="button" title="Activer/Désactiver les animations">Anim</button>
       <button id="btn-theme" class="tool-btn" type="button" title="Changer de thème">OLED</button>
     </div>
   </div>
@@ -120,6 +115,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
