@@ -138,6 +138,44 @@ def lrclib_request(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def fetch_all_artists_from_spotify(track_id):
+    """Fetch full comma-separated artist list from Spotify's public embed page."""
+    if not track_id:
+        return None
+    m_id = re.search(r"spotify:track:([A-Za-z0-9]+)", track_id)
+    if not m_id:
+        return None
+    sp_id = m_id.group(1)
+    try:
+        url = "https://open.spotify.com/embed/track/" + sp_id
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+                "Accept": "text/html",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5, context=SSL_CONTEXT) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        m_json = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if not m_json:
+            return None
+        data = json.loads(m_json.group(1))
+        entity = (
+            data.get("props", {})
+            .get("pageProps", {})
+            .get("state", {})
+            .get("data", {})
+            .get("entity", {})
+        )
+        artists = [a.get("name", "").strip() for a in entity.get("artists", []) if a.get("name")]
+        if artists:
+            return ", ".join(artists)
+    except Exception:
+        pass
+    return None
+
+
 def fetch_lyrics_from_lrclib(name, artist, album, duration_sec):
     primary_artist = artist.split(",")[0].strip()
 
@@ -341,6 +379,8 @@ class SpotifyStateManager:
         }
         self.lyrics_cache = {}
         self.lyrics_fetching = set()
+        self.artists_cache = {}
+        self.artists_fetching = set()
         self.artwork_cache = {}
         self.version = 0
         self.condition = threading.Condition()
@@ -372,6 +412,21 @@ class SpotifyStateManager:
         payload = json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         topic = "spdisp/%s/state" % RELAY_CHANNEL
         threading.Thread(target=self.mqtt.publish, args=(topic, payload, True), daemon=True).start()
+
+    def _fetch_artists_async(self, track_id):
+        full_artists = fetch_all_artists_from_spotify(track_id)
+        updated = False
+        with self.lock:
+            self.artists_fetching.discard(track_id)
+            if full_artists:
+                self.artists_cache[track_id] = full_artists
+                if self.state["track"] and self.state["track"]["id"] == track_id:
+                    if self.state["track"]["artist"] != full_artists:
+                        self.state["track"]["artist"] = full_artists
+                        updated = True
+        if updated:
+            self._notify()
+            self._push_to_relay_async()
 
     def _fetch_lyrics_async(self, track_id, name, artist, album, duration_sec):
         result = fetch_lyrics_from_lrclib(name, artist, album, duration_sec)
@@ -437,7 +492,7 @@ class SpotifyStateManager:
             new_track = {
                 "id": t_id,
                 "name": t_name,
-                "artist": t_artist,
+                "artist": self.artists_cache.get(t_id, t_artist),
                 "album": t_album,
                 "duration": round(dur_sec, 3),
                 "position": round(pos_sec, 3),
@@ -447,6 +502,7 @@ class SpotifyStateManager:
             should_notify = False
             should_push_relay = False
             need_lyrics = False
+            need_artists = False
 
             with self.lock:
                 old_track = self.state["track"]
@@ -473,6 +529,10 @@ class SpotifyStateManager:
                 self.state["error"] = None
                 self.state["serverTime"] = now
 
+                if t_id not in self.artists_cache and t_id not in self.artists_fetching:
+                    self.artists_fetching.add(t_id)
+                    need_artists = True
+
                 if t_id in self.lyrics_cache:
                     if self.state["lyricsTrackId"] != t_id:
                         self.state["lyrics"] = self.lyrics_cache[t_id]
@@ -486,6 +546,13 @@ class SpotifyStateManager:
                     if t_id not in self.lyrics_fetching:
                         self.lyrics_fetching.add(t_id)
                         need_lyrics = True
+
+            if need_artists:
+                threading.Thread(
+                    target=self._fetch_artists_async,
+                    args=(t_id,),
+                    daemon=True,
+                ).start()
 
             if need_lyrics:
                 threading.Thread(

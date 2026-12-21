@@ -84,6 +84,8 @@
     syncedPosition: 0,
     syncedAtMs: Date.now(),
     currentTrackId: null,
+    currentTitle: "",
+    currentArtist: "",
     currentArtworkUrl: null,
     activeBgLayer: "a",
     activeLineIndex: -1,
@@ -170,6 +172,45 @@
       }
     }
     state.scrollAnimId = requestAnimationFrame(step);
+  }
+
+  function setMarqueeText(el, baseClass, text) {
+    el.className = baseClass;
+    el.innerHTML = "";
+    el.textContent = text || "—";
+
+    // Measure overflow after layout
+    var containerW = el.clientWidth;
+    var contentW = el.scrollWidth;
+    if (containerW > 0 && contentW > containerW + 4) {
+      el.className = baseClass + " is-marquee";
+      el.innerHTML = "";
+      var track = document.createElement("span");
+      track.className = "marquee-track";
+
+      var item1 = document.createElement("span");
+      item1.className = "marquee-item";
+      item1.textContent = text;
+
+      var item2 = document.createElement("span");
+      item2.className = "marquee-item marquee-dup";
+      item2.textContent = text;
+
+      track.appendChild(item1);
+      track.appendChild(item2);
+
+      // Constant comfortable reading speed (~36px/sec)
+      var durSec = Math.max(8, Math.round((contentW + 48) / 36));
+      track.style.webkitAnimationDuration = durSec + "s";
+      track.style.animationDuration = durSec + "s";
+
+      el.appendChild(track);
+    }
+  }
+
+  function refreshMarquees() {
+    if (state.currentTitle) setMarqueeText(trackTitle, "track-title", state.currentTitle);
+    if (state.currentArtist) setMarqueeText(trackArtist, "track-artist", state.currentArtist);
   }
 
   function updateBodyClasses() {
@@ -502,12 +543,26 @@
     }
 
     var trackChanged = data.track.id !== state.currentTrackId;
+    var newTitle = data.track.name || "—";
+    var newArtist = data.track.artist || "—";
+
     if (trackChanged) {
       state.currentTrackId = data.track.id;
-      trackTitle.textContent = data.track.name || "—";
-      trackArtist.textContent = data.track.artist || "—";
+      state.currentTitle = newTitle;
+      state.currentArtist = newArtist;
+      setMarqueeText(trackTitle, "track-title", newTitle);
+      setMarqueeText(trackArtist, "track-artist", newArtist);
       trackAlbum.textContent = data.track.album || "";
       setArtwork(data.track.artworkUrl);
+    } else {
+      if (newTitle !== state.currentTitle) {
+        state.currentTitle = newTitle;
+        setMarqueeText(trackTitle, "track-title", newTitle);
+      }
+      if (newArtist !== state.currentArtist) {
+        state.currentArtist = newArtist;
+        setMarqueeText(trackArtist, "track-artist", newArtist);
+      }
     }
 
     // Lyrics
@@ -872,6 +927,10 @@
     idleView.className = "idle-view";
     connectRelay();
   };
+
+  window.addEventListener("resize", function () {
+    setTimeout(refreshMarquees, 120);
+  }, false);
 
   // Reconnect cleanly when iPad wakes from sleep
   document.addEventListener("visibilitychange", function () {

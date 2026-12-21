@@ -453,6 +453,77 @@ body.is-paused .artwork-glow {
   white-space: nowrap;
 }
 
+/* Spotify-style smooth marquee when title or artists overflow */
+.is-marquee {
+  text-overflow: clip !important;
+  -webkit-mask-image: -webkit-linear-gradient(
+    left,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 1) 5%,
+    rgba(0, 0, 0, 1) 92%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 1) 5%,
+    rgba(0, 0, 0, 1) 92%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.marquee-track {
+  display: inline-block;
+  white-space: nowrap;
+  -webkit-animation: marqueeLoop 12s linear infinite;
+  animation: marqueeLoop 12s linear infinite;
+  -webkit-transform: translate3d(0, 0, 0);
+  transform: translate3d(0, 0, 0);
+}
+
+.marquee-item {
+  display: inline-block;
+  padding-right: 48px;
+}
+
+@-webkit-keyframes marqueeLoop {
+  0%, 14% {
+    -webkit-transform: translate3d(0, 0, 0);
+  }
+  100% {
+    -webkit-transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes marqueeLoop {
+  0%, 14% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+body.no-anim .is-marquee {
+  -webkit-mask-image: none;
+  mask-image: none;
+  white-space: normal;
+}
+
+body.no-anim .marquee-track {
+  -webkit-animation: none !important;
+  animation: none !important;
+  white-space: normal;
+}
+
+body.no-anim .marquee-dup {
+  display: none !important;
+}
+
+body.no-anim .marquee-item {
+  padding-right: 0;
+}
+
 .track-album {
   margin-top: 2px;
   font-size: 13px;
